@@ -58,3 +58,4 @@ jobs:
       - run: >
           pytest -q tests/test_app.py tests/test_provider_api.py tests/test_users.py tests/test_files.py
           tests/test_litert_models.py tests/test_helpers.py tests/test_web.py tests/test_desktop_examples.py
+          tests/test_board_client.py
