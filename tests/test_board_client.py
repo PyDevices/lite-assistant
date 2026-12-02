@@ -59,6 +59,28 @@ class TestReply(unittest.TestCase):
         self.assertEqual([reply.readline() for _ in range(4)], [b"data: 1\n", b"\n", b"data: 2\n", b""])
 
 
+class PoolSocket(FakeSocket):
+    """A socket with no recv(), only recv_into(), as CircuitPython's are."""
+
+    def __getattribute__(self, name):
+        if name == "recv":
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+    def recv_into(self, view):
+        piece = FakeSocket.recv(self, len(view))
+        view[:len(piece)] = piece
+        return len(piece)
+
+
+class TestPoolSocket(unittest.TestCase):
+    def test_a_reply_reads_from_a_socket_with_only_recv_into(self):
+        reply = bc._Reply(PoolSocket(b"HTTP/1.0 200 OK\r\n\r\nline\nrest", step=3))
+        self.assertEqual(reply.head(), b"HTTP/1.0 200 OK")
+        self.assertEqual(reply.readline(), b"line\n")
+        self.assertEqual(reply.read(), b"rest")
+
+
 class TestRealtimeFrames(unittest.TestCase):
     def session(self, data, step=1 << 20):
         sock = FakeSocket(b"HTTP/1.1 101 Switching Protocols\r\n\r\n" + data, step)

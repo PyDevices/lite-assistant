@@ -1,6 +1,6 @@
 # Call the server from a board
 
-[`examples/board_client.py`](../../examples/board_client.py) calls the server from MicroPython with nothing but sockets, so it needs no library on the board. [Results](../how-it-works/board-results.md) shows what an ESP32-P4 board got from each endpoint and how long each took.
+[`examples/board_client.py`](../../examples/board_client.py) calls the server from MicroPython or CircuitPython with nothing but sockets, so it needs no library on the board. On CircuitPython it takes its sockets from `socketpool` on the Wi-Fi radio, so join Wi-Fi first, as `settings.toml` does at boot. [Results](../how-it-works/board-results.md) shows what an ESP32-P4 board got from each endpoint and how long each took.
 
 Copy `board_client.py` to the board, and a `lite_assistant_key.py` holding `KEY = "..."`, the key `lite-assistant users add <board>` printed. Then:
 
@@ -29,7 +29,7 @@ rt.close()
 - **`say()`** plays on `board_peripherals.pcm_out()` by default, or on any `out` with `write()`. It waits for the whole reply before playing, since a weak Wi-Fi link delivers speech unevenly; `prebuffer_ms=1000` starts sooner, and plays smoothly only while the link keeps ahead of the speaker. A board's `pcm_out()` drops what it can't hold, so `say()` writes only what `space()` says fits.
 - **`speech()`** yields the raw 24 kHz PCM as it arrives, for a caller that does its own playing.
 - **`post_files()`** takes a file's data as a list of pieces, such as a WAV header and a recording in memory, so a recording is sent without being copied.
-- **`Client(base_url=..., key=..., models=...)`** points it at a provider instead, over https where the firmware has `ssl`. It doesn't check the certificate unless you pass `cadata`. See [Use this server or a provider](use-any-provider.md).
+- **`Client(base_url=..., key=..., models=...)`** points it at a provider instead, over https where the firmware has `ssl`. On MicroPython it doesn't check the certificate unless you pass `cadata`; CircuitPython checks it against the root certificates in its firmware. See [Use this server or a provider](use-any-provider.md).
 - **`detect_objects()`** and **`read_text()`** find things in a photo through chat completions, the same at any server.
 - **`last_ms`** is how long the last request took, from sending to the last byte.
 - **`chat()`** and **`respond()`** return the reply's text and keep the server's JSON in `reply`; **`chat_stream()`**, and `respond(..., stream=True)`, yield the text as the model writes it, with `first_ms` for the first piece.

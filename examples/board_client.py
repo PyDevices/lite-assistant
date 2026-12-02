@@ -8,7 +8,8 @@ A sockets-only client for every kind of request the server takes: GETs, JSON
 POSTs, a photo or a recording sent as the body, multipart uploads, speech
 streamed back as raw PCM, chat (streamed or not), a whole spoken turn, and the
 Realtime API's WebSocket. It runs unchanged on MicroPython (an ESP32-P4 board
-was the first) and on CPython.
+was the first), on CircuitPython, where its sockets come from `socketpool` on
+the Wi-Fi radio, and on CPython.
 
 Pointed at a provider's base URL it makes the same calls there, as far as the
 provider has them: `Client(base_url="https://api.deepinfra.com/v1/openai",
@@ -29,15 +30,22 @@ when you don't pass `key`; from the server's own machine no key is needed.
     la.voice(pcm, 16000)                            # a spoken question in, the reply spoken
 """
 import json
-import socket
+
+try:
+    import socket as _net
+except ImportError:  # CircuitPython: sockets come from a pool on the Wi-Fi radio
+    import socketpool
+    import wifi
+
+    _net = socketpool.SocketPool(wifi.radio)
 
 try:
     from time import ticks_diff, ticks_ms
-except ImportError:  # CPython
-    from time import monotonic
+except ImportError:  # CPython and CircuitPython
+    from time import monotonic_ns
 
     def ticks_ms():
-        return int(monotonic() * 1000)
+        return monotonic_ns() // 1000000
 
     def ticks_diff(a, b):
         return a - b
@@ -145,16 +153,26 @@ def _split_url(url):
     return scheme, host, port, (slash + path).rstrip("/")
 
 
-def _wrap_tls(sock, host, cadata):
-    """``sock`` over TLS. CPython checks the server's certificate against the
-    system's; a board has no such list, so it checks only with ``cadata``."""
+def _connect_tls(sock, addr, host, cadata):
+    """Connects ``sock`` to ``addr`` and returns it over TLS. CPython and
+    CircuitPython check the server's certificate against the roots they
+    carry; MicroPython has none, so it checks only with ``cadata``."""
     try:
         import ssl
     except ImportError:
         raise OSError("https needs a firmware with the ssl module")
-    if hasattr(ssl, "create_default_context"):  # CPython
-        context = ssl.create_default_context(cadata=cadata)
-        return context.wrap_socket(sock, server_hostname=host)
+    if hasattr(ssl, "create_default_context"):  # CPython and CircuitPython
+        try:
+            context = ssl.create_default_context(cadata=cadata)
+        except TypeError:  # CircuitPython's takes no arguments
+            context = ssl.create_default_context()
+            if cadata:
+                context.load_verify_locations(cadata=cadata)
+        # Wrapped first: CircuitPython shakes hands only in connect()
+        sock = context.wrap_socket(sock, server_hostname=host)
+        sock.connect(addr)
+        return sock
+    sock.connect(addr)
     if cadata:
         return ssl.wrap_socket(sock, server_hostname=host, cert_reqs=ssl.CERT_REQUIRED, cadata=cadata)
     return ssl.wrap_socket(sock, server_hostname=host)
@@ -164,13 +182,20 @@ def _send(sock, data):
     """Send all of ``data``: a board's socket.send() may take only part."""
     view = memoryview(data)
     while view:
-        n = sock.send(view)
+        try:
+            n = sock.send(view)
+        except OSError as e:
+            # CircuitPython's send() raises EAGAIN while its buffer is full
+            if e.args and e.args[0] == 11:
+                _sleep_ms(1)
+                continue
+            raise
         view = view[n:]
 
 
 def _timed_out(e):
     # CPython raises socket.timeout; MicroPython OSError ETIMEDOUT or EAGAIN.
-    return isinstance(e, getattr(socket, "timeout", ())) or (e.args and e.args[0] in (11, 110, 116))
+    return isinstance(e, getattr(_net, "timeout", ())) or (e.args and e.args[0] in (11, 110, 116))
 
 
 class _Reply:
@@ -181,11 +206,17 @@ class _Reply:
         self.sock = sock
         self.extra = b""
         self._into = getattr(sock, "readinto", None) or sock.recv_into
+        self._recv = getattr(sock, "recv", None) or self._recv_into
+
+    def _recv_into(self, n):
+        # CircuitPython's sockets have only recv_into()
+        buf = bytearray(n)
+        return bytes(memoryview(buf)[:self.sock.recv_into(buf)])
 
     def head(self):
         data = b""
         while b"\r\n\r\n" not in data:
-            piece = self.sock.recv(512)
+            piece = self._recv(512)
             if not piece:
                 if not data:
                     raise OSError("the server closed the connection without answering")
@@ -205,7 +236,7 @@ class _Reply:
     def readline(self):
         """One line, with its newline, or b"" at the end of the reply."""
         while b"\n" not in self.extra:
-            piece = self.sock.recv(512)
+            piece = self._recv(512)
             if not piece:
                 line, self.extra = self.extra, b""
                 return line
@@ -222,7 +253,7 @@ class _Reply:
         have = len(self.extra)
         self.extra = b""
         while n is None or have < n:
-            piece = self.sock.recv(4096 if n is None else min(4096, n - have))
+            piece = self._recv(4096 if n is None else min(4096, n - have))
             if not piece:
                 break
             parts.append(piece)
@@ -292,13 +323,14 @@ class Client:
 
     def _open(self, method, path, content_type=None, length=0):
         if self._addr is None:
-            self._addr = socket.getaddrinfo(self.host, self.port, socket.AF_INET)[0][-1]
-        sock = socket.socket()
+            self._addr = _net.getaddrinfo(self.host, self.port, _net.AF_INET)[0][-1]
+        sock = _net.socket()
         sock.settimeout(self.timeout)
         try:
-            sock.connect(self._addr)
             if self.scheme == "https":
-                sock = _wrap_tls(sock, self.host, self._cadata)
+                sock = _connect_tls(sock, self._addr, self.host, self._cadata)
+            else:
+                sock.connect(self._addr)
         except OSError as e:
             sock.close()
             raise OSError("can't reach %s:%d: %s" % (self.host, self.port, e))
@@ -673,8 +705,8 @@ class Client:
 
         key = binascii.b2a_base64(os.urandom(16)).strip().decode()
         if self._addr is None:
-            self._addr = socket.getaddrinfo(self.host, self.port)[0][-1]
-        sock = socket.socket()
+            self._addr = _net.getaddrinfo(self.host, self.port, _net.AF_INET)[0][-1]
+        sock = _net.socket()
         sock.settimeout(self.timeout)
         try:
             sock.connect(self._addr)

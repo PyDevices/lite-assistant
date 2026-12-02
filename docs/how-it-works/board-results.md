@@ -62,3 +62,22 @@ How well the model hears matters more than the endpoint. From a first recording 
 ## What broke with the chat endpoints, and the fixes
 
 - **The Realtime session failed on its first event,** with "syntax error in JSON", on the board but not on the PC. When the server's first WebSocket frame arrived in the same read as the handshake's headers, the client's `read(n)` returned all of it rather than `n` bytes. It now returns exactly what was asked.
+
+## On CircuitPython
+
+The same client ran on an Adafruit Qualia ESP32-S3 RGB666 on CircuitPython 11.0.0-beta.0, over Wi-Fi with a user's key, with the server's Gemma 4 E2B on its PC's CPU. Its sockets came from `socketpool` on the Wi-Fi radio; nothing else changed.
+
+| Call | Result | Board |
+|---|---|---|
+| `GET /v1/models` | 33 models | 1.0 s |
+| `/v1/classify` | "turn on the light" is lights | 0.7 s |
+| `/v1/audio/speech` | 102,080 bytes of PCM | first byte 1.9 s, all 2.4 s |
+| `/v1/audio/transcriptions` | That speech, sent back as a WAV, heard as "Turn on the kitchen light." | 3.1 s |
+| `/v1/chat/completions` | "In one short sentence, what is CircuitPython?" answered in a sentence | 21.9 s |
+| `/v1/chat/completions`, streamed | "One, two, three, four, five." | first text 12.9 s |
+| `WS /v1/realtime` | A session opened and closed | |
+| A provider over https | Its answer (a 401 without a real key), through the certificate check | |
+
+- **CircuitPython's sockets have no `recv()`,** only `recv_into()`. The client reads through `recv_into()` when `recv()` is missing.
+- **CircuitPython's `send()` raised `EAGAIN` while sending a recording,** when its buffer was full. The client waits a millisecond and sends again.
+- **CircuitPython shakes hands for TLS in `connect()`,** so over https the client wraps the socket before it connects there, as on CPython.
