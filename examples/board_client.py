@@ -32,12 +32,12 @@ when you don't pass `key`; from the server's own machine no key is needed.
 import json
 
 try:
-    import socket as _net
+    import socket
 except ImportError:  # CircuitPython: sockets come from a pool on the Wi-Fi radio
     import socketpool
     import wifi
 
-    _net = socketpool.SocketPool(wifi.radio)
+    socket = socketpool.SocketPool(wifi.radio)
 
 try:
     from time import ticks_diff, ticks_ms
@@ -195,7 +195,7 @@ def _send(sock, data):
 
 def _timed_out(e):
     # CPython raises socket.timeout; MicroPython OSError ETIMEDOUT or EAGAIN.
-    return isinstance(e, getattr(_net, "timeout", ())) or (e.args and e.args[0] in (11, 110, 116))
+    return isinstance(e, getattr(socket, "timeout", ())) or (e.args and e.args[0] in (11, 110, 116))
 
 
 class _Reply:
@@ -323,8 +323,8 @@ class Client:
 
     def _open(self, method, path, content_type=None, length=0):
         if self._addr is None:
-            self._addr = _net.getaddrinfo(self.host, self.port, _net.AF_INET)[0][-1]
-        sock = _net.socket()
+            self._addr = socket.getaddrinfo(self.host, self.port, socket.AF_INET)[0][-1]
+        sock = socket.socket()
         sock.settimeout(self.timeout)
         try:
             if self.scheme == "https":
@@ -705,8 +705,8 @@ class Client:
 
         key = binascii.b2a_base64(os.urandom(16)).strip().decode()
         if self._addr is None:
-            self._addr = _net.getaddrinfo(self.host, self.port, _net.AF_INET)[0][-1]
-        sock = _net.socket()
+            self._addr = socket.getaddrinfo(self.host, self.port, socket.AF_INET)[0][-1]
+        sock = socket.socket()
         sock.settimeout(self.timeout)
         try:
             sock.connect(self._addr)
